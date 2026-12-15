@@ -4,8 +4,9 @@
 
 	start(host, root) receives:
 	  host  - long-lived objects owned by the loader: plugin, widget, container
-	          (parent for UI), persist (table that survives hot reloads), log,
-	          and build = { version, hash, packs = { PackManifest } }
+	          (parent for UI), statusSlot (parent for UI in the status bar;
+	          nil with older loaders), persist (table that survives hot
+	          reloads), log, and build = { version, hash, packs = { PackManifest } }
 	  root  - the ModuleScript tree: root.System, root.SDK, root.Packs.<packId>
 
 	It must return an object with:
@@ -14,6 +15,7 @@
 ]]
 
 local SDK = require(script.Parent.SDK)
+local AgentPicker = require(script.AgentPicker)
 local ChatPanel = require(script.ChatPanel)
 local Palette = require(script.Palette)
 local ToolManager = require(script.ToolManager)
@@ -32,6 +34,7 @@ function System.start(host: any, root: Instance)
 			end,
 		}))
 		maid:add(Palette.new(host, manager))
+		maid:add(AgentPicker.new(host))
 
 		local system = {}
 		function system.canReload(_self)

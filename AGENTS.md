@@ -17,7 +17,7 @@ You can't see or operate Studio. Your feedback comes from `npm run check` (stati
 | `studio_plugin/StudioToolsLoader.lua` | The loader plugin installed in Studio | **reinstall + Studio restart** |
 | `libraries.json` | Libraries packed into the plugin (e.g. geometry3luau), pinned to GitHub release assets. Code requires them as `script:FindFirstAncestor("StudioTools").Libraries.<name>` | **reinstall + Studio restart** |
 | `server/` | Dev server, pack syncing, tree/sourcemap building, SDK generation, Tools Agent chat (`chat.js`, agent adapters in `agents/`, system prompt in `agent-instructions.md`) | **server restart** (except `agent-instructions.md`, read on every message) |
-| `.env` | Server settings, e.g. which agent powers the chat (gitignored; see `.env.example`) | **server restart** |
+| `.env` | Server settings, e.g. where the agent CLIs are (gitignored; see `.env.example`). The chat's agent, model and thinking level are picked in Studio's status bar (`System/AgentPicker.luau`, saved in `.chat/agent.json`) | **server restart** |
 | `scripts/` | `check`, `export-sdk`, `new-pack`, `sync-packs`, `sync-libraries`, `install-plugin` | (run directly) |
 | `templates/toolpack/` | Template copied by `npm run new-pack` | — |
 | `docs/TOOLPACKS.md` | The tool pack contract. Read it before changing packs or the SDK. | — |

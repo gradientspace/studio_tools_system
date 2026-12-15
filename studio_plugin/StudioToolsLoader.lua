@@ -197,6 +197,25 @@ gearButton.Activated:Connect(function()
 	settingsMenu:ShowAsync()
 end)
 
+-- Room for the hot-loaded system in the status bar, left of the gear. It grows
+-- leftward with what the system puts in it, and the status text gets the rest.
+local SLOT_GAP = 6
+
+local statusSlot = Instance.new("Frame")
+statusSlot.Name = "Slot"
+statusSlot.BackgroundTransparency = 1
+statusSlot.AnchorPoint = Vector2.new(1, 0)
+statusSlot.Position = UDim2.new(1, -(STATUS_HEIGHT + SLOT_GAP), 0, 0)
+statusSlot.Size = UDim2.fromScale(0, 1)
+statusSlot.AutomaticSize = Enum.AutomaticSize.X
+statusSlot.Parent = statusBar
+
+statusSlot:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+	local width = statusSlot.AbsoluteSize.X
+	local used = if width > 0 then width + SLOT_GAP else 0
+	statusLabel.Size = UDim2.new(1, -(8 + STATUS_HEIGHT + 4 + used), 1, 0)
+end)
+
 local function applyTheme()
 	local theme = settings().Studio.Theme
 	background.BackgroundColor3 = theme:GetColor(Enum.StudioStyleGuideColor.MainBackground)
@@ -217,6 +236,8 @@ local host = {
 	widget = widget,
 	-- Parent for the system's UI.
 	container = container,
+	-- Parent for what the system shows in the status bar, left of the gear.
+	statusSlot = statusSlot,
 	-- Scratch table that survives hot reloads (but not Studio restarts).
 	persist = {},
 	serverUrl = serverUrl,
@@ -442,6 +463,7 @@ local function stopSystem(loaded: Loaded)
 		warnf("Error while stopping build %d:\n%s", loaded.bundle.version, tostring(err))
 	end
 	container:ClearAllChildren() -- in case stop() left anything behind
+	statusSlot:ClearAllChildren()
 end
 
 local function canReload(): boolean
@@ -490,6 +512,7 @@ local function applyBundle(bundle: Bundle): boolean
 		lastFailedHash = bundle.hash
 		warnf("Build %d failed to start; keeping the previous system.\n%s", bundle.version, startErr or "")
 		container:ClearAllChildren()
+		statusSlot:ClearAllChildren()
 		if previous then
 			-- The old modules are still cached by require(), so this is cheap.
 			mountLibraries(previous.root)

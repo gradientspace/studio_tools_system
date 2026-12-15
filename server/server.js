@@ -15,8 +15,10 @@
 //                              until a change happens or the timeout expires.
 //   POST /log               <- { build, entries: [{ kind, message }] } from the
 //                              plugin: Studio output mentioning StudioTools.
-//   POST /chat              <- { message }: send a message to the Tools Agent (see chat.js;
-//                              the coding agent behind it is set in .env)
+//   POST /chat              <- { message }: send a message to the Tools Agent (see chat.js)
+//   GET  /agent             -> the coding agent behind the chat, its model and thinking
+//                              level, and the choices for each
+//   POST /agent             <- { agent?, model?, effort? }: change them -> same as GET
 //   GET  /chat/poll         -> conversation updates (long-poll)
 //   POST /chat/stop, POST /chat/reset
 //   POST /chat/requests     <- { prompt, toolId, toolName }: a prompt from a tool (ctx:askAgent),
@@ -256,6 +258,8 @@ function handlePost(req, res, url) {
       return withBody((body) => reply(chat.submitRequest(body)));
     case "/chat/requests/cancel":
       return withBody((body) => reply(chat.cancelRequest(body.id)));
+    case "/agent":
+      return withBody((body) => reply(chat.setAgentSettings(body)));
     case "/localmesh/save":
       return withBody((body) => {
         try {
@@ -302,6 +306,9 @@ function handleRequest(req, res) {
 
     case "/chat/requests/poll":
       return chat.pollRequest(req, res, url, sendJson);
+
+    case "/agent":
+      return sendJson(res, 200, chat.agentSettings());
 
     case "/localmesh/load": {
       const result = localMeshes.load(url.searchParams.get("place") || "", url.searchParams.get("id") || "");

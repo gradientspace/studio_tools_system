@@ -52,7 +52,8 @@ function run(turn, handlers) {
   const args = ["-p", "--output-format", "stream-json", "--verbose", "--append-system-prompt", turn.instructions];
   args.push("--allowedTools", ...ALLOWED_TOOLS);
   if (process.env.CLAUDE_PERMISSION_MODE) args.push("--permission-mode", process.env.CLAUDE_PERMISSION_MODE);
-  if (process.env.STUDIO_AGENT_MODEL) args.push("--model", process.env.STUDIO_AGENT_MODEL);
+  if (turn.model) args.push("--model", turn.model);
+  if (turn.effort) args.push("--effort", turn.effort);
   for (const dir of turn.extraDirs) args.push("--add-dir", dir);
   if (turn.sessionId) args.push("--resume", turn.sessionId);
 
@@ -106,6 +107,13 @@ function run(turn, handlers) {
 module.exports = {
   id: "claude",
   displayName: "Claude Code",
+  shortName: "ClaudeCode",
+  models: [
+    { id: "claude-opus-5-5", name: "Opus 5.5", short: "Opus5.5" },
+    { id: "claude-sonnet-5-5", name: "Sonnet 5.5", short: "Sonnet5.5" },
+  ],
+  defaultModel: "claude-opus-5-5",
+  defaultEffort: "high",
   setupHint: "Install Claude Code, or set CLAUDE_BIN in .env if it isn't on the server's PATH.",
   bin: binPath,
   run,

@@ -7,14 +7,52 @@
 // Commands run in Codex's sandbox: CODEX_SANDBOX (default "workspace-write":
 // edit the repo and local packs, no network; "danger-full-access" for
 // everything). Codex's own config (~/.codex/config.toml) applies otherwise.
+//
+// MCP tool calls need approval, which a headless run can't get, so the tools
+// of the servers in CODEX_APPROVED_MCP (default "Roblox_Studio", the Studio
+// MCP; comma-separated, empty for none) are approved up front.
 
 const path = require("node:path");
-const { runJsonLines } = require("./process");
+const { execFileSync } = require("node:child_process");
+const { runJsonLines, resolveCommand } = require("./process");
 
 const CHANGE_VERBS = { add: "Create", update: "Edit", delete: "Delete" };
 
 function binPath() {
   return process.env.CODEX_BIN || "codex";
+}
+
+// MCP servers (names from Codex's config) whose tools run without approval.
+// Nobody can approve a tool call in a headless run, so without this Codex
+// refuses them, and the Studio MCP is how the agent edits the place.
+// Only servers Codex has configured count: an override for any other name
+// makes Codex fail to start ("invalid transport").
+function approvedMcpServers() {
+  const wanted = (process.env.CODEX_APPROVED_MCP ?? "Roblox_Studio")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => /^[\w-]+$/.test(name));
+  if (wanted.length === 0) return [];
+  const configured = configuredMcpServers();
+  return wanted.filter((name) => configured.includes(name));
+}
+
+// The MCP server names in Codex's config (`codex mcp list --json`), looked up
+// at most once a minute. Empty if they can't be listed.
+let mcpServers = { names: [], time: 0 };
+
+function configuredMcpServers() {
+  if (Date.now() - mcpServers.time < 60000) return mcpServers.names;
+  let names = [];
+  try {
+    const { command, args } = resolveCommand(binPath());
+    const output = execFileSync(command, [...args, "mcp", "list", "--json"], { timeout: 10000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    names = JSON.parse(output).map((server) => server.name).filter((name) => typeof name === "string");
+  } catch {
+    // approve nothing
+  }
+  mcpServers = { names, time: Date.now() };
+  return names;
 }
 
 function run(turn, handlers) {
@@ -29,10 +67,13 @@ function run(turn, handlers) {
   if (turn.extraDirs.length > 0) {
     args.push("-c", `sandbox_workspace_write.writable_roots=${JSON.stringify(turn.extraDirs)}`);
   }
-  if (process.env.STUDIO_AGENT_MODEL) args.push("-m", process.env.STUDIO_AGENT_MODEL);
+  for (const server of approvedMcpServers()) {
+    args.push("-c", `mcp_servers.${server}.default_tools_approval_mode="approve"`);
+  }
+  if (turn.model) args.push("-m", turn.model);
+  if (turn.effort) args.push("-c", `model_reasoning_effort="${turn.effort}"`);
   if (turn.sessionId) args.push("resume", turn.sessionId);
   args.push("-"); // prompt from stdin
-
 
   const rel = (file) => {
     if (typeof file !== "string") return "";
@@ -95,6 +136,14 @@ function run(turn, handlers) {
 module.exports = {
   id: "codex",
   displayName: "Codex",
+  shortName: "Codex",
+  models: [
+    { id: "gpt-6.1-terra", name: "6.1 Terra", short: "6.1 Terra" },
+    { id: "gpt-6.2-sol", name: "6.2 Sol", short: "6.2 Sol" },
+    { id: "gpt-6.3-astra", name: "6.3 Astra", short: "6.3 Astra" },
+  ],
+  defaultModel: "gpt-6.3-astra",
+  defaultEffort: "medium",
   setupHint: "Install Codex, or set CODEX_BIN in .env if it isn't on the server's PATH.",
   bin: binPath,
   run,

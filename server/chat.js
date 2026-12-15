@@ -1,6 +1,8 @@
 // The Studio "Tools Agent" chat: an agent-neutral conversation backed by a
-// headless coding agent (Claude Code or Codex, chosen with STUDIO_AGENT; see
-// agents/index.js for the adapter interface).
+// headless coding agent (Claude Code or Codex; see agents/index.js for the
+// adapter interface). The agent, its model and its thinking level are picked
+// in Studio (GET/POST /agent, "Agent settings" below) and saved to
+// .chat/agent.json; STUDIO_AGENT is the agent used until one is picked.
 //
 // Each chat message runs one agent turn in the repo root, resuming the
 // agent's previous session so context carries over between messages. The
@@ -15,21 +17,29 @@
 // be long-polled, so the tool can wait for the result. Requests live in
 // memory only: a server restart forgets them (and the tool's request fails).
 //
-// If the agent can't be used (unknown STUDIO_AGENT, or its CLI doesn't run),
-// the chat reports itself unavailable to Studio in neutral terms and the
-// details go to the server log; the rest of the server is unaffected. A
-// missing CLI is re-checked periodically, so installing it is enough.
+// If the agent can't be used (its CLI doesn't run), the chat reports itself
+// unavailable to Studio in neutral terms and the details go to the server
+// log; the rest of the server is unaffected. A missing CLI is re-checked
+// periodically, so installing it is enough.
 
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
 const packs = require("./packs");
-const { getAgent } = require("./agents");
+const { AGENTS, getAgent } = require("./agents");
+const { resolveCommand } = require("./agents/process");
 const { REPO_ROOT } = require("./tree");
 
 const STATE_DIR = path.join(REPO_ROOT, ".chat");
 const STATE_FILE = path.join(STATE_DIR, "conversation.json");
+const SETTINGS_FILE = path.join(STATE_DIR, "agent.json");
+// Thinking levels offered in Studio; the ids are what both CLIs call them.
+const EFFORTS = [
+  { id: "low", name: "Low" },
+  { id: "medium", name: "Med" },
+  { id: "high", name: "High" },
+];
 const MAX_MESSAGES = 300;
 const POLL_TIMEOUT_MS = 15000;
 const RECHECK_MS = 30000;
@@ -144,16 +154,103 @@ function setAvailability(state, detail = "") {
 
 // Runs `<cli> --version` to see whether the agent can be started.
 function checkAgent() {
-  const bin = agent.bin();
-  execFile(bin, ["--version"], { timeout: 20000 }, (err, stdout) => {
+  const checked = agent;
+  const bin = checked.bin();
+  const resolved = resolveCommand(bin);
+  execFile(resolved.command, [...resolved.args, "--version"], { timeout: 20000 }, (err, stdout) => {
+    if (checked !== agent) return; // another agent was picked meanwhile
     if (err) {
       const reason = err.code === "ENOENT" ? "not found" : err.message.split("\n")[0];
-      setAvailability("unavailable", `${agent.displayName} CLI \`${bin}\` couldn't be run (${reason}). ${agent.setupHint}`);
+      setAvailability("unavailable", `${checked.displayName} CLI \`${bin}\` couldn't be run (${reason}). ${checked.setupHint}`);
     } else {
-      if (availability.state === "checking") log(`Tools Agent chat: ${agent.displayName} (${stdout.trim().split("\n")[0]})`);
+      if (availability.state === "checking") log(`Tools Agent chat: ${agentLabel()} (${stdout.trim().split("\n")[0]})`);
       setAvailability("available");
     }
   });
+}
+
+// --- agent settings ----------------------------------------------------------
+// Which agent runs the chat, and each agent's model and thinking level. Picked
+// in Studio; a change applies from the next turn (a running turn finishes
+// with the settings it started with).
+
+let selections = {}; // agent id -> { model, effort }, as picked (may be partial)
+
+// The model and thinking level to use for an agent: the picked ones, or its defaults.
+function selectionFor(a) {
+  const picked = selections[a.id] || {};
+  return {
+    model: a.models.some((m) => m.id === picked.model) ? picked.model : a.defaultModel,
+    effort: EFFORTS.some((e) => e.id === picked.effort) ? picked.effort : a.defaultEffort,
+  };
+}
+
+// e.g. "ClaudeCode Opus5.5 High"; shown in Studio's status bar.
+function agentLabel() {
+  const { model, effort } = selectionFor(agent);
+  return [agent.shortName, agent.models.find((m) => m.id === model).short, EFFORTS.find((e) => e.id === effort).name].join(" ");
+}
+
+// Returns the saved agent id, if any.
+function loadAgentSettings() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8"));
+    if (saved && typeof saved.selections === "object" && saved.selections) selections = saved.selections;
+    return saved && typeof saved.agent === "string" ? saved.agent : null;
+  } catch {
+    return null; // nothing picked yet
+  }
+}
+
+function saveAgentSettings() {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ agent: agent.id, selections }, null, 1));
+  } catch (err) {
+    log(`[chat] Can't save the agent settings: ${err.message}`);
+  }
+}
+
+// GET /agent: the choices and what's picked.
+function agentSettings() {
+  return {
+    agent: agent.id,
+    label: agentLabel(),
+    available: availability.state !== "unavailable",
+    efforts: EFFORTS,
+    agents: Object.values(AGENTS).map((a) => ({
+      id: a.id,
+      name: a.displayName,
+      models: a.models.map((m) => ({ id: m.id, name: m.name })),
+      ...selectionFor(a),
+    })),
+  };
+}
+
+// POST /agent { agent?, model?, effort? }: switches to `agent` (default: the
+// current one) and sets its model and/or thinking level.
+function setAgentSettings(body) {
+  if (body.agent !== undefined && !Object.hasOwn(AGENTS, body.agent)) return { status: 400, body: { error: "Unknown agent." } };
+  const target = body.agent === undefined ? agent : AGENTS[body.agent];
+  if (body.model !== undefined && !target.models.some((m) => m.id === body.model)) {
+    return { status: 400, body: { error: `Unknown ${target.displayName} model.` } };
+  }
+  if (body.effort !== undefined && !EFFORTS.some((e) => e.id === body.effort)) {
+    return { status: 400, body: { error: "Unknown thinking level." } };
+  }
+  const picked = { ...selections[target.id] };
+  if (body.model !== undefined) picked.model = body.model;
+  if (body.effort !== undefined) picked.effort = body.effort;
+  selections[target.id] = picked;
+  if (target !== agent) {
+    agent = target;
+    availability = { state: "checking", detail: "" };
+    changed();
+    checkAgent();
+  }
+  saveAgentSettings();
+  log(`[chat] Agent settings: ${agentLabel()}`);
+  return { status: 200, body: agentSettings() };
 }
 
 // --- running the agent -----------------------------------------------------
@@ -172,12 +269,15 @@ function extraDirs() {
 
 // request: the tool request this turn answers, if any.
 function runTurn(message, allowFreshRetry, request = null) {
+  // The settings can change while the turn runs; it keeps the ones it started with.
+  const turnAgent = agent;
+  const selection = selectionFor(turnAgent);
   // A session belongs to the agent that created it; after switching agents, start fresh.
-  if (state.sessionId && state.agent !== agent.id) {
+  if (state.sessionId && state.agent !== turnAgent.id) {
     state.sessionId = null;
-    addMessage("info", `Now using ${agent.displayName}; starting a new agent session.`);
+    addMessage("info", `Now using ${turnAgent.displayName}; starting a new agent session.`);
   }
-  state.agent = agent.id;
+  state.agent = turnAgent.id;
   saveState();
 
   const thisJob = { handle: null, stopped: false, request };
@@ -185,13 +285,15 @@ function runTurn(message, allowFreshRetry, request = null) {
   setActivity("Thinking…"); // after setting job, so the update shows it running
   let lastReply = null;
 
-  thisJob.handle = agent.run(
+  thisJob.handle = turnAgent.run(
     {
       message,
       sessionId: state.sessionId,
       cwd: REPO_ROOT,
       extraDirs: extraDirs(),
       instructions: readInstructions(),
+      model: selection.model,
+      effort: selection.effort,
     },
     {
       session(id) {
@@ -221,7 +323,8 @@ function runTurn(message, allowFreshRetry, request = null) {
           addMessage("info", "Stopped.");
         } else if (result.unavailable) {
           addMessage("error", UNAVAILABLE_TEXT);
-          setAvailability("unavailable", `${result.unavailable}. ${agent.setupHint}`);
+          if (turnAgent === agent) setAvailability("unavailable", `${result.unavailable}. ${turnAgent.setupHint}`);
+          else log(`[chat] ${result.unavailable}`);
         } else if (result.sessionMissing && allowFreshRetry) {
           state.sessionId = null;
           saveState();
@@ -232,7 +335,7 @@ function runTurn(message, allowFreshRetry, request = null) {
           addMessage("error", result.error || "The agent session wasn't found.");
         }
         const outcome = thisJob.stopped ? "stopped" : result.error || result.unavailable ? "failed" : "finished";
-        log(`[chat] ${agent.id} turn ${outcome}${result.summary ? ` (${result.summary})` : ""}`);
+        log(`[chat] ${turnAgent.id} turn (${selection.model}, ${selection.effort}) ${outcome}${result.summary ? ` (${result.summary})` : ""}`);
         if (request) {
           if (thisJob.stopped) finishRequest(request, "cancelled");
           else if (result.unavailable) finishRequest(request, "failed", { error: UNAVAILABLE_TEXT });
@@ -462,11 +565,17 @@ function poll(req, res, url, sendJson) {
 function init(options = {}) {
   if (options.log) log = options.log;
   loadState();
-  try {
-    agent = getAgent(process.env.STUDIO_AGENT);
-  } catch (err) {
-    setAvailability("unavailable", `${err.message}. Fix it in .env and restart the server.`);
-    return;
+  // The agent picked in Studio, else STUDIO_AGENT, else Claude Code.
+  const saved = loadAgentSettings();
+  if (saved && Object.hasOwn(AGENTS, saved)) {
+    agent = AGENTS[saved];
+  } else {
+    try {
+      agent = getAgent(process.env.STUDIO_AGENT);
+    } catch (err) {
+      agent = AGENTS.claude;
+      log(`[chat] ${err.message}. Using ${agent.displayName}.`);
+    }
   }
   checkAgent();
 }
@@ -496,6 +605,8 @@ module.exports = {
   submitRequest,
   cancelRequest,
   pollRequest,
+  agentSettings,
+  setAgentSettings,
   shutdown,
   agentName,
   status,

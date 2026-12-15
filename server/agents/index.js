@@ -1,10 +1,15 @@
-// Coding agents that can power the Studio "Tools Agent" chat. Pick one with
-// STUDIO_AGENT in .env (default "claude").
+// Coding agents that can power the Studio "Tools Agent" chat. The agent, its
+// model and its thinking level are picked in Studio (the palette's status
+// bar; see "Agent settings" in chat.js). STUDIO_AGENT in .env is the agent
+// used until one is picked (default "claude").
 //
-// An adapter is { id, displayName, setupHint, bin(), run(turn, handlers) -> { stop() } }.
+// An adapter is { id, displayName, shortName, models, defaultModel,
+// defaultEffort, setupHint, bin(), run(turn, handlers) -> { stop() } }.
+// models is the list offered in Studio, [{ id, name, short }]: id is passed
+// to the CLI, name is shown in the picker and short in the status bar.
 // bin() is the CLI to run; `<bin> --version` must succeed when the agent is
-// usable (checked at startup). setupHint tells the server's user how to fix
-// a missing CLI. In run(turn, handlers),
+// usable (checked at startup and when it's picked). setupHint tells the
+// server's user how to fix a missing CLI. In run(turn, handlers),
 //
 //   turn = {
 //     message,       // the user's text
@@ -12,6 +17,8 @@
 //     cwd,           // the repo root
 //     extraDirs,     // local pack folders outside the repo that must be editable
 //     instructions,  // the chat's system prompt (server/agent-instructions.md)
+//     model,         // the picked model's id (one of the adapter's models)
+//     effort,        // the picked thinking level: "low", "medium" or "high"
 //   }
 //
 // and the adapter reports progress through `handlers`:
